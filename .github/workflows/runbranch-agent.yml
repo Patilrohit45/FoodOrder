@@ -1,4 +1,4 @@
-# runbranch-agent-v5
+# runbranch-agent-v7
 name: Runbranch Code Agent
 on:
   workflow_dispatch:
@@ -159,8 +159,9 @@ jobs:
             fi
           fi
 
-          # Never allow agent to modify workflow files (GITHUB_TOKEN cannot push workflow edits)
+          # Never allow agent to modify workflow files or temp agent state
           git checkout -- .github/workflows/ 2>/dev/null || true
+          rm -rf .claude 2>/dev/null || true
 
           # Check if agent produced real repository changes
           if [ -z "$(git status --porcelain)" ]; then
@@ -168,32 +169,44 @@ jobs:
             exit 0
           fi
 
-          # Guardrail: block committing accidental secrets
+          # Guardrail: block leaking accidental secrets
           if git diff | grep -E '^\+.*(sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{30,}|BEGIN [A-Z ]*PRIVATE KEY)' >/dev/null 2>&1; then
-            echo "AGENT_ERROR: Secret detected in agent diff. Aborting commit for safety."
+            echo "AGENT_ERROR: Secret detected in agent diff. Aborting for safety."
             exit 1
           fi
 
-          git config user.name "Runbranch Agent"
-          git config user.email "agent@runbranch.app"
-          git add -A -- . ':!.github/workflows' ':!.claude'
-          if git diff --cached --quiet; then
-            echo "RB_NO_FILE_CHANGES=1"
-            exit 0
-          fi
-          SHORT_PROMPT=$(head -n 1 "$PROMPT_FILE" | tr '\r\n' ' ' | cut -c1-64)
-          git commit -m "feat($AGENT_NAME): $SHORT_PROMPT"
-          PUSH_OUT=$(git push origin "HEAD:${{ github.ref_name }}" 2>&1)
-          PUSH_EXIT=$?
-          if [ "$PUSH_EXIT" -ne 0 ] && [ -n "${GH_PUSH_TOKEN:-}" ]; then
-            echo "Default GITHUB_TOKEN push denied; retrying with authenticated Runbranch token..."
-            PUSH_OUT=$(git push "https://x-access-token:${GH_PUSH_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:${{ github.ref_name }}" 2>&1)
-            PUSH_EXIT=$?
-          fi
-          echo "$PUSH_OUT"
-          if [ "$PUSH_EXIT" -ne 0 ]; then
-            PUSH_ERR=$(printf '%s' "$PUSH_OUT" | tr '\r\n' ' ' | cut -c1-200)
-            echo "AGENT_ERROR: git push failed ($PUSH_ERR). Reconnect GitHub in Settings with repo + workflow access."
-            exit 1
-          fi
-          echo "Committed & pushed successfully."
+          # Return staged file changes to Runbranch for Diff Review & Live Preview (never auto-push!)
+          node -e '
+          const { execSync } = require("child_process");
+          const fs = require("fs");
+          const status = execSync("git status --porcelain -uall", { encoding: "utf8" });
+          const changes = [];
+          for (const line of status.split(/?
+/)) {
+            if (!line || line.length < 4) continue;
+            const code = line.slice(0, 2);
+            let filePath = line.slice(3).trim();
+            if (filePath.includes(" -> ")) filePath = filePath.split(" -> ").pop().trim();
+            filePath = filePath.replace(/^"|"$/g, "");
+            if (!filePath || filePath.startsWith(".github/workflows/") || filePath.startsWith(".claude/")) continue;
+            const isDeleted = code.includes("D");
+            const isCreated = code.includes("?") || code.includes("A");
+            if (isDeleted) {
+              changes.push({ path: filePath, action: "delete", content: "" });
+            } else if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+              const stat = fs.statSync(filePath);
+              if (stat.size > 300000) continue;
+              const content = fs.readFileSync(filePath, "utf8");
+              changes.push({ path: filePath, action: isCreated ? "create" : "modify", content });
+            }
+          }
+          if (changes.length === 0) {
+            console.log("RB_NO_FILE_CHANGES=1");
+          } else {
+            const b64 = Buffer.from(JSON.stringify(changes), "utf8").toString("base64");
+            console.log("<<<RB_CHANGES_JSON_B64_START>>>");
+            for (let i = 0; i < b64.length; i += 2000) console.log(b64.slice(i, i + 2000));
+            console.log("<<<RB_CHANGES_JSON_B64_END>>>");
+          }
+          '
+          echo "Diff bundle ready for review in Runbranch."
