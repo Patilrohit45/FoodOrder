@@ -1,4 +1,4 @@
-# runbranch-preview-v3
+# runbranch-preview-v3.1
 name: Runbranch Cloud Preview
 on:
   workflow_dispatch:
@@ -118,8 +118,7 @@ jobs:
             if [ -f "$f" ]; then COMPOSE_FILE="$f"; break; fi
           done
           if [ -n "$COMPOSE_FILE" ] && command -v docker >/dev/null 2>&1; then
-            DB_SVCS=$(docker compose -f "$COMPOSE_FILE" config --services 2>/dev/null | grep -iE '^(postgres|postgresql|pg|db|database|redis|mongo|mongodb|mysql|mariadb|cache)' | tr '
-' ' ' || true)
+            DB_SVCS=$(docker compose -f "$COMPOSE_FILE" config --services 2>/dev/null | grep -iE '^(postgres|postgresql|pg|db|database|redis|mongo|mongodb|mysql|mariadb|cache)' | tr '\n' ' ' || true)
             if [ -n "$DB_SVCS" ]; then
               echo "Starting Docker DB sidecars: $DB_SVCS"
               docker compose -f "$COMPOSE_FILE" up -d $DB_SVCS || true
