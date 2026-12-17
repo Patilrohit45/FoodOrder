@@ -1,0 +1,181 @@
+# runbranch-preview-v2
+name: Runbranch Cloud Preview
+on:
+  workflow_dispatch:
+    inputs:
+      start_cmd:
+        description: 'Start command'
+        required: false
+        default: ''
+      port:
+        description: 'App port'
+        required: false
+        default: '3000'
+      workspace:
+        description: 'Monorepo workspace path'
+        required: false
+        default: ''
+      env_b64:
+        description: 'Base64 encoded .env'
+        required: false
+        default: ''
+      duration_mins:
+        description: 'Keep-alive minutes (max 60)'
+        required: false
+        default: '30'
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: runbranch-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache Dependencies & Build Output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.pnpm-store
+            ~/.cache/yarn
+            ~/.cache/pip
+            **/.next/cache
+          key: rb-deps-${{ runner.os }}-${{ hashFiles('**/package-lock.json', '**/pnpm-lock.yaml', '**/yarn.lock', '**/requirements.txt', '**/pyproject.toml') }}
+          restore-keys: |
+            rb-deps-${{ runner.os }}-
+
+      - name: Boot Services, App & Cloudflare Quick Tunnel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_START_CMD: ${{ inputs.start_cmd }}
+          INPUT_PORT: ${{ inputs.port }}
+          INPUT_WORKSPACE: ${{ inputs.workspace }}
+          INPUT_ENV_B64: ${{ inputs.env_b64 }}
+          INPUT_DURATION: ${{ inputs.duration_mins }}
+        run: |
+          set -e
+          REPO_ROOT="$(pwd)"
+          if [ -n "$INPUT_WORKSPACE" ] && [ -d "$INPUT_WORKSPACE" ]; then
+            cd "$INPUT_WORKSPACE"
+          fi
+
+          if [ -n "$INPUT_ENV_B64" ]; then
+            printf '%s' "$INPUT_ENV_B64" | base64 -d > .env
+            set -a
+            source .env || true
+            set +a
+          fi
+
+          # Configure private npm / GitHub Packages registries if tokens exist in .env
+          if [ -n "${NPM_TOKEN:-${NODE_AUTH_TOKEN:-}}" ]; then
+            echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN:-$NODE_AUTH_TOKEN}" >> ~/.npmrc
+          fi
+          if [ -n "${GITHUB_PACKAGES_TOKEN:-${GH_PACKAGES_TOKEN:-}}" ]; then
+            echo "//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN:-$GH_PACKAGES_TOKEN}" >> ~/.npmrc
+          fi
+
+          # Auto-start local Docker Compose database/cache sidecars if present
+          COMPOSE_FILE=""
+          for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml "$REPO_ROOT/docker-compose.yml" "$REPO_ROOT/docker-compose.yaml" "$REPO_ROOT/compose.yml"; do
+            if [ -f "$f" ]; then COMPOSE_FILE="$f"; break; fi
+          done
+          if [ -n "$COMPOSE_FILE" ] && command -v docker >/dev/null 2>&1; then
+            DB_SVCS=$(docker compose -f "$COMPOSE_FILE" config --services 2>/dev/null | grep -iE '^(postgres|postgresql|pg|db|database|redis|mongo|mongodb|mysql|mariadb|cache)' | tr '
+' ' ' || true)
+            if [ -n "$DB_SVCS" ]; then
+              echo "Starting Docker DB sidecars: $DB_SVCS"
+              docker compose -f "$COMPOSE_FILE" up -d $DB_SVCS || true
+              sleep 8
+            fi
+          fi
+
+          PORT="${INPUT_PORT:-3000}"
+          export PORT="$PORT"
+          export HOST="0.0.0.0"
+          PROTO_HTTP="http"
+          PROTO_HTTPS="https"
+          CF_SUFFIX="trycloudflare"
+
+          # Multi-package-manager install with offline cache preference
+          if [ -f pnpm-lock.yaml ]; then
+            corepack enable || true
+            pnpm install --frozen-lockfile || pnpm install
+          elif [ -f yarn.lock ]; then
+            corepack enable || true
+            yarn install --frozen-lockfile || yarn install
+          elif [ -f package.json ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --prefer-offline --no-audit --no-fund
+          elif [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          elif [ -f pyproject.toml ]; then
+            pip install .
+          fi
+
+          if [ -f prisma/schema.prisma ]; then
+            npx prisma generate || true
+          fi
+
+          START_CMD="$INPUT_START_CMD"
+          if [ -z "$START_CMD" ]; then
+            if [ -f package.json ]; then
+              if grep -q '"dev"' package.json; then
+                START_CMD="npm run dev -- --host 0.0.0.0 --port $PORT"
+              else
+                START_CMD="npm start"
+              fi
+            elif [ -f manage.py ]; then
+              START_CMD="python3 manage.py runserver 0.0.0.0:$PORT"
+            elif [ -f main.py ]; then
+              START_CMD="uvicorn main:app --host 0.0.0.0 --port $PORT || python3 main.py"
+            else
+              START_CMD="python3 -m http.server $PORT"
+            fi
+          fi
+
+          nohup bash -lc "$START_CMD" > /tmp/rb-app.log 2>&1 &
+
+          for i in $(seq 1 120); do
+            if curl -sf "${PROTO_HTTP}://127.0.0.1:$PORT" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          nohup npx --yes cloudflared tunnel --no-autoupdate --url "${PROTO_HTTP}://127.0.0.1:$PORT" > /tmp/cf.log 2>&1 &
+
+          TUNNEL_URL=""
+          for i in $(seq 1 35); do
+            TUNNEL_URL=$(grep -oE "${PROTO_HTTPS}://[a-zA-Z0-9.-]+\.${CF_SUFFIX}\.com" /tmp/cf.log | head -n 1 || true)
+            if [ -n "$TUNNEL_URL" ]; then
+              break
+            fi
+            sleep 1
+          done
+
+          if [ -z "$TUNNEL_URL" ]; then
+            cat /tmp/cf.log || true
+            cat /tmp/rb-app.log | tail -n 40 || true
+            exit 1
+          fi
+
+          DEP_ID=$(gh api "repos/${{ github.repository }}/deployments" -f ref="${{ github.ref_name }}" -f environment="runbranch-preview" -F auto_merge=false -F required_contexts='[]' --jq .id)
+          gh api "repos/${{ github.repository }}/deployments/$DEP_ID/statuses" -f state="success" -f environment_url="$TUNNEL_URL" -f description="Runbranch Free Cloud Preview"
+
+          echo "Preview live at $TUNNEL_URL"
+          MINS="${INPUT_DURATION:-30}"
+          if [ "$MINS" -gt 60 ]; then MINS=60; fi
+          sleep $((MINS * 60))
