@@ -1,4 +1,4 @@
-# runbranch-preview-v3.1
+# runbranch-preview-v3.2
 name: Runbranch Cloud Preview
 on:
   workflow_dispatch:
@@ -72,9 +72,25 @@ jobs:
           PROTO_HTTP="http"
           PROTO_HTTPS="https"
           CF_SUFFIX="trycloudflare"
+          GH_HOST="github.com"
+
+          # Download native cloudflared binary once (~1s, avoids slow/flaky npx installs)
+          CF_BIN="/tmp/cloudflared"
+          if ! command -v cloudflared >/dev/null 2>&1; then
+            curl -fsSL "${PROTO_HTTPS}://${GH_HOST}/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64" -o "$CF_BIN"
+            chmod +x "$CF_BIN"
+          else
+            CF_BIN="$(command -v cloudflared)"
+          fi
+
+          is_port_live() {
+            local P="$1"
+            curl -s --connect-timeout 1 "${PROTO_HTTP}://127.0.0.1:$P" >/dev/null 2>&1 || curl -s --connect-timeout 1 "${PROTO_HTTP}://[::1]:$P" >/dev/null 2>&1
+          }
 
           install_deps_in() {
             local DIR="$1"
+            echo "Installing dependencies in $DIR..."
             (
               cd "$DIR"
               if [ -f pnpm-lock.yaml ]; then
@@ -84,7 +100,7 @@ jobs:
                 corepack enable || true
                 yarn install --frozen-lockfile || yarn install
               elif [ -f package.json ]; then
-                npm ci --prefer-offline --no-audit --no-fund || npm install --prefer-offline --no-audit --no-fund
+                npm ci --prefer-offline --no-audit --no-fund || npm install --prefer-offline --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund
               elif [ -f requirements.txt ]; then
                 pip install -r requirements.txt
               elif [ -f pyproject.toml ]; then
@@ -96,12 +112,17 @@ jobs:
             )
           }
 
-          # Decode scanned .env at repo root
+          # Decode scanned .env at repo root (safe line-by-line export without clobbering PORT)
           if [ -n "$INPUT_ENV_B64" ]; then
             printf '%s' "$INPUT_ENV_B64" | base64 -d > "$REPO_ROOT/.env"
-            set -a
-            source "$REPO_ROOT/.env" || true
-            set +a
+            while IFS= read -r line || [ -n "$line" ]; do
+              case "$line" in ''|'#'*) continue ;; esac
+              key="${line%%=*}"
+              val="${line#*=}"
+              if [ -n "$key" ] && [ "$key" != "PORT" ] && [ "$key" != "HOST" ]; then
+                export "$key=$val" 2>/dev/null || true
+              fi
+            done < "$REPO_ROOT/.env"
           fi
 
           # Configure private npm / GitHub Packages registries if tokens exist in .env
@@ -122,7 +143,7 @@ jobs:
             if [ -n "$DB_SVCS" ]; then
               echo "Starting Docker DB sidecars: $DB_SVCS"
               docker compose -f "$COMPOSE_FILE" up -d $DB_SVCS || true
-              sleep 8
+              sleep 5
             fi
           fi
 
@@ -157,9 +178,13 @@ jobs:
             if [ -f "$REPO_ROOT/.env" ]; then
               cp "$REPO_ROOT/.env" "$BACKEND_DIR/.env" || true
             fi
-            install_deps_in "$BACKEND_DIR"
+            install_deps_in "$BACKEND_DIR" || echo "Warning: backend dep install had warnings"
 
             BACKEND_PORT="${BACKEND_PORT:-8000}"
+            if [ -f "$REPO_ROOT/.env" ]; then
+              ENV_PORT=$(grep -E '^PORT=' "$REPO_ROOT/.env" | tail -n 1 | cut -d= -f2 | tr -dc '0-9' || true)
+              if [ -n "$ENV_PORT" ]; then BACKEND_PORT="$ENV_PORT"; fi
+            fi
             if [ "$BACKEND_PORT" = "${INPUT_PORT:-3000}" ]; then
               BACKEND_PORT="8001"
             fi
@@ -179,23 +204,37 @@ jobs:
 
             if [ -n "$BACKEND_CMD" ]; then
               echo "Starting backend ($BACKEND_CMD) on port $BACKEND_PORT..."
-              (cd "$BACKEND_DIR" && PORT="$BACKEND_PORT" HOST="0.0.0.0" nohup bash -lc "$BACKEND_CMD" > /tmp/rb-backend.log 2>&1 &)
-              for i in $(seq 1 60); do
-                if curl -sf "${PROTO_HTTP}://127.0.0.1:$BACKEND_PORT" >/dev/null 2>&1 || curl -sf "${PROTO_HTTP}://127.0.0.1:$BACKEND_PORT/health" >/dev/null 2>&1 || curl -sf "${PROTO_HTTP}://127.0.0.1:$BACKEND_PORT/api/health" >/dev/null 2>&1; then
+              (cd "$BACKEND_DIR" && PORT="$BACKEND_PORT" HOST="0.0.0.0" bash -lc "$BACKEND_CMD") > /tmp/rb-backend.log 2>&1 &
+              BACKEND_PID=$!
+              LIVE_BACKEND_PORT=""
+              for i in $(seq 1 35); do
+                for p in "$BACKEND_PORT" 5000 4000 8000 8080 3001; do
+                  if is_port_live "$p"; then
+                    LIVE_BACKEND_PORT="$p"
+                    break
+                  fi
+                done
+                if [ -n "$LIVE_BACKEND_PORT" ]; then break; fi
+                if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
+                  echo "Backend process exited early. Last logs:"
+                  tail -n 30 /tmp/rb-backend.log || true
                   break
                 fi
                 sleep 1
               done
 
-              nohup npx --yes cloudflared tunnel --no-autoupdate --url "${PROTO_HTTP}://127.0.0.1:$BACKEND_PORT" > /tmp/cf-backend.log 2>&1 &
-              for i in $(seq 1 25); do
-                BACKEND_TUNNEL_URL=$(grep -oE "${PROTO_HTTPS}://[a-zA-Z0-9.-]+\.${CF_SUFFIX}\.com" /tmp/cf-backend.log | head -n 1 || true)
-                if [ -n "$BACKEND_TUNNEL_URL" ]; then
-                  echo "Backend tunnel live at: $BACKEND_TUNNEL_URL"
-                  break
-                fi
-                sleep 1
-              done
+              if [ -n "$LIVE_BACKEND_PORT" ]; then
+                echo "Backend listening on port $LIVE_BACKEND_PORT"
+                "$CF_BIN" tunnel --no-autoupdate --url "${PROTO_HTTP}://127.0.0.1:$LIVE_BACKEND_PORT" > /tmp/cf-backend.log 2>&1 &
+                for i in $(seq 1 20); do
+                  BACKEND_TUNNEL_URL=$(grep -oE "${PROTO_HTTPS}://[a-zA-Z0-9.-]+\.${CF_SUFFIX}\.com" /tmp/cf-backend.log | head -n 1 || true)
+                  if [ -n "$BACKEND_TUNNEL_URL" ]; then
+                    echo "Backend tunnel live at: $BACKEND_TUNNEL_URL"
+                    break
+                  fi
+                  sleep 1
+                done
+              fi
             fi
           fi
 
@@ -209,18 +248,18 @@ jobs:
             export NEXT_PUBLIC_API_URL="${NEXT_PUBLIC_API_URL:-$BACKEND_TUNNEL_URL}"
             export REACT_APP_API_URL="${REACT_APP_API_URL:-$BACKEND_TUNNEL_URL}"
             export API_URL="${API_URL:-$BACKEND_TUNNEL_URL}"
-            # Rewrite localhost API URLs in .env to the live backend tunnel for mobile testing
             if [ -f .env ]; then
               sed -i -E "s|${PROTO_HTTP}://(localhost|127\.0\.0\.1):[0-9]+|${BACKEND_TUNNEL_URL}|g" .env || true
             fi
           fi
 
           PORT="${INPUT_PORT:-3000}"
-          if [ "$FRONTEND_DIR" != "$REPO_ROOT" ] && [ -f package.json ] && grep -q '"vite"' package.json && [ "$PORT" = "3000" ]; then
+          if [ -f package.json ] && grep -q '"vite"' package.json && [ "$PORT" = "3000" ]; then
             PORT="5173"
           fi
           export PORT="$PORT"
           export HOST="0.0.0.0"
+          export BROWSER="none"
 
           install_deps_in "$FRONTEND_DIR"
 
@@ -228,7 +267,7 @@ jobs:
           if [ -z "$START_CMD" ]; then
             if [ -f package.json ]; then
               if grep -q '"dev"' package.json; then
-                START_CMD="npm run dev -- --host 0.0.0.0 --port $PORT"
+                START_CMD="npm run dev"
               else
                 START_CMD="npm start"
               fi
@@ -241,19 +280,47 @@ jobs:
             fi
           fi
 
-          nohup bash -lc "$START_CMD" > /tmp/rb-app.log 2>&1 &
+          # Ensure Vite / Next dev servers bind 0.0.0.0 on $PORT so cloudflared can reach them
+          if [ "$START_CMD" = "npm run dev" ] && [ -f package.json ]; then
+            if grep -q '"vite"' package.json; then
+              START_CMD="npm run dev -- --host 0.0.0.0 --port $PORT"
+            elif grep -q '"next"' package.json; then
+              START_CMD="npm run dev -- -H 0.0.0.0 -p $PORT"
+            fi
+          fi
 
-          for i in $(seq 1 120); do
-            if curl -sf "${PROTO_HTTP}://127.0.0.1:$PORT" >/dev/null 2>&1; then
-              break
+          echo "Starting frontend ($START_CMD) on port $PORT..."
+          bash -lc "$START_CMD" > /tmp/rb-app.log 2>&1 &
+          APP_PID=$!
+
+          LIVE_PORT=""
+          for i in $(seq 1 60); do
+            for p in "$PORT" 5173 3000 4173 8080 5174; do
+              if is_port_live "$p"; then
+                LIVE_PORT="$p"
+                break
+              fi
+            done
+            if [ -n "$LIVE_PORT" ]; then break; fi
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "ERROR: App process exited before opening port $PORT. Logs:"
+              tail -n 60 /tmp/rb-app.log || true
+              exit 1
             fi
             sleep 1
           done
 
-          nohup npx --yes cloudflared tunnel --no-autoupdate --url "${PROTO_HTTP}://127.0.0.1:$PORT" > /tmp/cf.log 2>&1 &
+          if [ -z "$LIVE_PORT" ]; then
+            echo "ERROR: App did not open a port within 60s. Logs:"
+            tail -n 60 /tmp/rb-app.log || true
+            exit 1
+          fi
+          echo "Frontend listening on port $LIVE_PORT"
+
+          "$CF_BIN" tunnel --no-autoupdate --url "${PROTO_HTTP}://127.0.0.1:$LIVE_PORT" > /tmp/cf.log 2>&1 &
 
           TUNNEL_URL=""
-          for i in $(seq 1 35); do
+          for i in $(seq 1 25); do
             TUNNEL_URL=$(grep -oE "${PROTO_HTTPS}://[a-zA-Z0-9.-]+\.${CF_SUFFIX}\.com" /tmp/cf.log | head -n 1 || true)
             if [ -n "$TUNNEL_URL" ]; then
               break
@@ -262,14 +329,14 @@ jobs:
           done
 
           if [ -z "$TUNNEL_URL" ]; then
+            echo "ERROR: Cloudflare Quick Tunnel failed to return URL."
             cat /tmp/cf.log || true
-            cat /tmp/rb-app.log | tail -n 40 || true
-            cat /tmp/rb-backend.log | tail -n 30 || true
+            tail -n 40 /tmp/rb-app.log || true
             exit 1
           fi
 
           DEP_ID=$(gh api "repos/${{ github.repository }}/deployments" -f ref="${{ github.ref_name }}" -f environment="runbranch-preview" -F auto_merge=false -F required_contexts='[]' --jq .id)
-          gh api "repos/${{ github.repository }}/deployments/$DEP_ID/statuses" -f state="success" -f environment_url="$TUNNEL_URL" -f description="Runbranch Free Cloud Preview (v3)"
+          gh api "repos/${{ github.repository }}/deployments/$DEP_ID/statuses" -f state="success" -f environment_url="$TUNNEL_URL" -f description="Runbranch Free Cloud Preview (v3.2)"
 
           echo "Preview live at $TUNNEL_URL"
           if [ -n "$BACKEND_TUNNEL_URL" ]; then
