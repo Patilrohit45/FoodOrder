@@ -1,4 +1,4 @@
-# runbranch-agent-v10
+# runbranch-agent-v11
 name: Runbranch Code Agent
 on:
   workflow_dispatch:
@@ -105,7 +105,7 @@ jobs:
           mkdir -p "$HOME/.rb-agent-bin/bin" "$HOME/.local/bin"
 
           # Decode & immediately mask API key and fallback push token in GitHub Actions logs
-          AGENT_API_KEY=$(printf '%s' "$API_KEY_B64" | base64 -d | tr -d '\r\n')
+          AGENT_API_KEY=$(printf '%s' "$API_KEY_B64" | base64 -d | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
           if [ -n "$AGENT_API_KEY" ]; then
             echo "::add-mask::$AGENT_API_KEY"
             if [ "$API_KEY_ENV" = "ANTHROPIC_API_KEY" ] && [[ "$AGENT_API_KEY" == sk-ant-oat* ]]; then
@@ -149,7 +149,7 @@ jobs:
           tail -n 120 /tmp/rb-agent.log
           echo "<<<RB_AGENT_OUTPUT_END>>>"
           if [ "$AGENT_EXIT" -ne 0 ]; then
-            LAST_ERR=$(grep -v '^$' /tmp/rb-agent.log | tail -n 3 | tr '\r\n' ' ')
+            LAST_ERR=$(grep -v '^$' /tmp/rb-agent.log | tail -n 3 | tr '\r\n' ' ' || true)
             echo "AGENT_ERROR: $AGENT_NAME exited ($AGENT_EXIT): $LAST_ERR"
             exit "$AGENT_EXIT"
           fi
@@ -177,15 +177,17 @@ jobs:
           node -e '
           const { execSync } = require("child_process");
           const fs = require("fs");
-          const status = execSync("git status --porcelain -uall", { encoding: "utf8" });
+          const status = execSync("git status --porcelain -uall", { encoding: "utf8", maxBuffer: 20 * 1024 * 1024 });
+          const skipPrefixes = [".github/workflows/", ".claude/", "node_modules/", ".git/", "Pods/", "DerivedData/", "build/", "dist/", ".next/"];
           const changes = [];
           for (const line of status.split(/\r?\n/)) {
+            if (changes.length >= 30) break;
             if (!line || line.length < 4) continue;
             const code = line.slice(0, 2);
             let filePath = line.slice(3).trim();
             if (filePath.includes(" -> ")) filePath = filePath.split(" -> ").pop().trim();
             filePath = filePath.replace(/^"|"$/g, "");
-            if (!filePath || filePath.startsWith(".github/workflows/") || filePath.startsWith(".claude/")) continue;
+            if (!filePath || skipPrefixes.some(p => filePath.startsWith(p) || filePath.includes("/" + p))) continue;
             const isDeleted = code.includes("D");
             const isCreated = code.includes("?") || code.includes("A");
             if (isDeleted) {
