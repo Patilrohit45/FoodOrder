@@ -1,4 +1,4 @@
-# runbranch-agent-v3
+# runbranch-agent-v4
 name: Runbranch Code Agent
 on:
   workflow_dispatch:
@@ -129,7 +129,9 @@ jobs:
           echo "Running $AGENT_NAME on branch ${{ github.ref_name }}..."
           bash -c "$RUN_CMD" > /tmp/rb-agent.log 2>&1
           AGENT_EXIT=$?
-          cat /tmp/rb-agent.log
+          echo "<<<RB_AGENT_OUTPUT_START>>>"
+          tail -n 120 /tmp/rb-agent.log
+          echo "<<<RB_AGENT_OUTPUT_END>>>"
           if [ "$AGENT_EXIT" -ne 0 ]; then
             LAST_ERR=$(grep -v '^$' /tmp/rb-agent.log | tail -n 3 | tr '\r\n' ' ')
             echo "AGENT_ERROR: $AGENT_NAME exited ($AGENT_EXIT): $LAST_ERR"
@@ -145,9 +147,12 @@ jobs:
             fi
           fi
 
-          # Check if agent produced changes
+          # Never allow agent to modify workflow files (GITHUB_TOKEN cannot push workflow edits)
+          git checkout -- .github/workflows/ 2>/dev/null || true
+
+          # Check if agent produced real repository changes
           if [ -z "$(git status --porcelain)" ]; then
-            echo "Agent completed with no file changes."
+            echo "RB_NO_FILE_CHANGES=1"
             exit 0
           fi
 
@@ -159,11 +164,19 @@ jobs:
 
           git config user.name "Runbranch Agent"
           git config user.email "agent@runbranch.app"
-          git add -A
+          git add -A -- . ':!.github/workflows'
+          if git diff --cached --quiet; then
+            echo "RB_NO_FILE_CHANGES=1"
+            exit 0
+          fi
           SHORT_PROMPT=$(head -n 1 "$PROMPT_FILE" | tr '\r\n' ' ' | cut -c1-64)
           git commit -m "feat($AGENT_NAME): $SHORT_PROMPT"
-          if ! git push origin "HEAD:${{ github.ref_name }}" 2>&1; then
-            echo "AGENT_ERROR: git push failed. Check repo Actions read/write permissions."
+          PUSH_OUT=$(git push origin "HEAD:${{ github.ref_name }}" 2>&1)
+          PUSH_EXIT=$?
+          echo "$PUSH_OUT"
+          if [ "$PUSH_EXIT" -ne 0 ]; then
+            PUSH_ERR=$(printf '%s' "$PUSH_OUT" | tr '\r\n' ' ' | cut -c1-200)
+            echo "AGENT_ERROR: git push failed ($PUSH_ERR). Enable Read & Write permissions in GitHub Repo -> Settings -> Actions -> General."
             exit 1
           fi
           echo "Committed & pushed successfully."
