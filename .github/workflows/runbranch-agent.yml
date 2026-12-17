@@ -1,4 +1,4 @@
-# runbranch-agent-v7
+# runbranch-agent-v8
 name: Runbranch Code Agent
 on:
   workflow_dispatch:
@@ -105,10 +105,14 @@ jobs:
           mkdir -p "$HOME/.rb-agent-bin/bin" "$HOME/.local/bin"
 
           # Decode & immediately mask API key and fallback push token in GitHub Actions logs
-          AGENT_API_KEY=$(printf '%s' "$API_KEY_B64" | base64 -d)
+          AGENT_API_KEY=$(printf '%s' "$API_KEY_B64" | base64 -d | tr -d '\r\n')
           if [ -n "$AGENT_API_KEY" ]; then
             echo "::add-mask::$AGENT_API_KEY"
-            export "${API_KEY_ENV}=${AGENT_API_KEY}"
+            if [ "$API_KEY_ENV" = "ANTHROPIC_API_KEY" ] && [[ "$AGENT_API_KEY" == sk-ant-oat* ]]; then
+              export CLAUDE_CODE_OAUTH_TOKEN="$AGENT_API_KEY"
+            else
+              export "${API_KEY_ENV}=${AGENT_API_KEY}"
+            fi
             if [ "$API_KEY_ENV" = "GEMINI_API_KEY" ]; then
               export GOOGLE_API_KEY="$AGENT_API_KEY"
             fi
@@ -181,8 +185,7 @@ jobs:
           const fs = require("fs");
           const status = execSync("git status --porcelain -uall", { encoding: "utf8" });
           const changes = [];
-          for (const line of status.split(/?
-/)) {
+          for (const line of status.split(/\r?\n/)) {
             if (!line || line.length < 4) continue;
             const code = line.slice(0, 2);
             let filePath = line.slice(3).trim();
