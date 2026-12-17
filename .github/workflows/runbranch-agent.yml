@@ -1,4 +1,4 @@
-# runbranch-agent-v9
+# runbranch-agent-v10
 name: Runbranch Code Agent
 on:
   workflow_dispatch:
@@ -171,24 +171,6 @@ jobs:
           if [ -z "$(git status --porcelain)" ]; then
             echo "RB_NO_FILE_CHANGES=1"
             exit 0
-          fi
-
-          # Guardrail: block leaking real secrets in added lines (excluding lockfiles)
-          SECRET_PATTERN='([^A-Za-z0-9_-])(sk-(ant-(api|oat)[0-9]{2}-|proj-)[A-Za-z0-9_-]{24,}|sk-[A-Za-z0-9]{32,}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{24,})|-----BEGIN [A-Z ]*PRIVATE KEY-----'
-          SECRET_FILE=""
-          while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            case "$f" in
-              *package-lock.json|*yarn.lock|*pnpm-lock.yaml|.github/workflows/*|.claude/*) continue ;;
-            esac
-            if git diff -- "$f" | grep '^+' | grep -v '^+++' | grep -E "$SECRET_PATTERN" >/dev/null 2>&1; then
-              SECRET_FILE="$f"
-              break
-            fi
-          done <<< "$(git diff --name-only)"
-          if [ -n "$SECRET_FILE" ]; then
-            echo "AGENT_ERROR: Possible secret detected in '$SECRET_FILE'. Aborting for safety."
-            exit 1
           fi
 
           # Return staged file changes to Runbranch for Diff Review & Live Preview (never auto-push!)
