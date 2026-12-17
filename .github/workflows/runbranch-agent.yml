@@ -1,4 +1,4 @@
-# runbranch-agent-v4
+# runbranch-agent-v5
 name: Runbranch Code Agent
 on:
   workflow_dispatch:
@@ -27,6 +27,10 @@ on:
         default: ''
       verify_cmd:
         description: 'Optional build/test command'
+        required: false
+        default: ''
+      gh_token_b64:
+        description: 'Optional masked fallback push token'
         required: false
         default: ''
 
@@ -85,6 +89,7 @@ jobs:
           PROMPT_B64: ${{ inputs.prompt_b64 }}
           MODEL: ${{ inputs.model }}
           VERIFY_CMD: ${{ inputs.verify_cmd }}
+          GH_TOKEN_B64: ${{ inputs.gh_token_b64 }}
         run: |
           set -uo pipefail
           export CI=true
@@ -99,13 +104,20 @@ jobs:
           export PATH="$HOME/.rb-agent-bin/bin:$HOME/.local/bin:$PATH"
           mkdir -p "$HOME/.rb-agent-bin/bin" "$HOME/.local/bin"
 
-          # Decode & immediately mask API key in GitHub Actions logs
+          # Decode & immediately mask API key and fallback push token in GitHub Actions logs
           AGENT_API_KEY=$(printf '%s' "$API_KEY_B64" | base64 -d)
           if [ -n "$AGENT_API_KEY" ]; then
             echo "::add-mask::$AGENT_API_KEY"
             export "${API_KEY_ENV}=${AGENT_API_KEY}"
             if [ "$API_KEY_ENV" = "GEMINI_API_KEY" ]; then
               export GOOGLE_API_KEY="$AGENT_API_KEY"
+            fi
+          fi
+          GH_PUSH_TOKEN=""
+          if [ -n "${GH_TOKEN_B64:-}" ]; then
+            GH_PUSH_TOKEN=$(printf '%s' "$GH_TOKEN_B64" | base64 -d)
+            if [ -n "$GH_PUSH_TOKEN" ]; then
+              echo "::add-mask::$GH_PUSH_TOKEN"
             fi
           fi
 
@@ -164,7 +176,7 @@ jobs:
 
           git config user.name "Runbranch Agent"
           git config user.email "agent@runbranch.app"
-          git add -A -- . ':!.github/workflows'
+          git add -A -- . ':!.github/workflows' ':!.claude'
           if git diff --cached --quiet; then
             echo "RB_NO_FILE_CHANGES=1"
             exit 0
@@ -173,10 +185,15 @@ jobs:
           git commit -m "feat($AGENT_NAME): $SHORT_PROMPT"
           PUSH_OUT=$(git push origin "HEAD:${{ github.ref_name }}" 2>&1)
           PUSH_EXIT=$?
+          if [ "$PUSH_EXIT" -ne 0 ] && [ -n "${GH_PUSH_TOKEN:-}" ]; then
+            echo "Default GITHUB_TOKEN push denied; retrying with authenticated Runbranch token..."
+            PUSH_OUT=$(git push "https://x-access-token:${GH_PUSH_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:${{ github.ref_name }}" 2>&1)
+            PUSH_EXIT=$?
+          fi
           echo "$PUSH_OUT"
           if [ "$PUSH_EXIT" -ne 0 ]; then
             PUSH_ERR=$(printf '%s' "$PUSH_OUT" | tr '\r\n' ' ' | cut -c1-200)
-            echo "AGENT_ERROR: git push failed ($PUSH_ERR). Enable Read & Write permissions in GitHub Repo -> Settings -> Actions -> General."
+            echo "AGENT_ERROR: git push failed ($PUSH_ERR). Reconnect GitHub in Settings with repo + workflow access."
             exit 1
           fi
           echo "Committed & pushed successfully."
