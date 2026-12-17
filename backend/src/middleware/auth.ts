@@ -32,8 +32,12 @@ export const jwtParse = async (
   const token = authorization.split(" ")[1];
 
   try{
-      const decoded = jwt.decode(token) as jwt.JwtPayload;
-      const auth0Id = decoded.sub;
+      const decoded = jwt.decode(token) as jwt.JwtPayload | null;
+      const auth0Id = decoded?.sub;
+
+      if(!auth0Id){
+        return res.sendStatus(401);
+      }
 
       const user = await User.findOne({auth0Id});
 
@@ -41,7 +45,7 @@ export const jwtParse = async (
         return res.sendStatus(401);
       }
 
-      req.auth0Id = auth0Id as string;
+      req.auth0Id = auth0Id;
       req.userId = user._id.toString();
 
       next();

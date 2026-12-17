@@ -1,4 +1,3 @@
-import { error } from "console";
 import { Request, Response, NextFunction } from "express";
 import { body, validationResult } from "express-validator";
 
@@ -15,12 +14,12 @@ const handleValidationErrors = (
 };
 
 export const validateMyUserRequest = [
-  body("name").isString().notEmpty().withMessage("Name miust be a string"),
+  body("name").isString().notEmpty().withMessage("Name must be a string"),
   body("addressLine1")
     .isString()
     .notEmpty()
     .withMessage("AddressLine1 must be a string"),
   body("city").isString().notEmpty().withMessage("City must be a string"),
-  body("country").isString().notEmpty().withMessage("Country must be sting"),
+  body("country").isString().notEmpty().withMessage("Country must be a string"),
   handleValidationErrors,
 ];
