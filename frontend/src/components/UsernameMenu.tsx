@@ -16,12 +16,12 @@ export default function UsernameMenu() {
       <DropdownMenuContent className='w-56 bg-white border border-slate-100 shadow-xl rounded-xl p-2'>
         <DropdownMenuItem className='rounded-lg focus:bg-orange-50 cursor-pointer'>
         <Link to="/user-profile" className="font-bold text-slate-700 hover:text-orange-500 w-full py-1 px-2">
-            User Profile
+            My profile
         </Link>
         </DropdownMenuItem>
         <Separator className="my-1 bg-slate-100" />
         <DropdownMenuItem className='focus:bg-transparent p-0 pt-1'>
-            <Button className='w-full font-bold bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white rounded-lg shadow-md transition-all' onClick={() => logout()}>Log Out</Button>
+            <Button className='w-full font-bold bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white rounded-lg shadow-md transition-all' onClick={() => logout()}>See ya</Button>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

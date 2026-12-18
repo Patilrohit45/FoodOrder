@@ -28,7 +28,7 @@ export default function Mobilenav() {
               <span className="truncate">{user?.email}</span>
             </span>
           ) : (
-            <span className="text-xl font-bold text-slate-800">Welcome to OrderEats!</span>
+            <span className="text-xl font-bold text-slate-800">Hey there!</span>
           )}
         </SheetTitle>
         <Separator className="my-2" />
@@ -40,7 +40,7 @@ export default function Mobilenav() {
               className="w-full font-bold bg-orange-500 hover:bg-orange-600 text-white py-2.5 rounded-xl shadow"
               onClick={() => loginWithRedirect()}
             >
-              Log In
+              Log in
             </Button>
           )}
         </SheetDescription>
