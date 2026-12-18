@@ -1,4 +1,4 @@
-# runbranch-agent-v14
+# runbranch-agent-v15
 name: Runbranch Code Agent
 on:
   workflow_dispatch:
@@ -57,16 +57,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Setup Python (only for Python agents)
-        if: ${{ contains(inputs.install_cmd, 'pip') || contains(inputs.install_cmd, 'python') }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
 
       - name: Cache Installed Agent CLI
         uses: actions/cache@v4
