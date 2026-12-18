@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import User from '../models/user';
 
-const createCurrentUser = async (req: Request, res: Response) => {
+const createCurrentUser = async (req: Request & { auth0Id: string }, res: Response) => {
   try {
     const { auth0Id, email, name, addressLine1, city, country } = req.body;
     console.log("body",req.body);
@@ -37,7 +37,7 @@ const createCurrentUser = async (req: Request, res: Response) => {
   }
 };
 
-const updateCurrentUser =  async (req: Request, res: Response) => {
+const updateCurrentUser = async (req: Request & { userId: string }, res: Response) => {
     try{
         const {name,addressLine1,country,city} = req.body;
         const user = await User.findById(req.userId);
