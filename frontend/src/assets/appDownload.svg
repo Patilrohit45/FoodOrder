@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 140" role="img" aria-label="Download the OrderEats app">
+  <rect width="420" height="140" rx="24" fill="#fff7ed"/>
+  <rect x="18" y="22" width="184" height="96" rx="18" fill="#111827"/>
+  <path d="M58 70c0-10 8-18 18-18h20c10 0 18 8 18 18s-8 18-18 18H76c-10 0-18-8-18-18z" fill="#f8fafc"/>
+  <rect x="128" y="48" width="52" height="10" rx="5" fill="#f8fafc"/>
+  <rect x="128" y="66" width="40" height="8" rx="4" fill="#94a3b8"/>
+  <rect x="128" y="84" width="48" height="8" rx="4" fill="#64748b"/>
+
+  <rect x="218" y="22" width="184" height="96" rx="18" fill="#111827"/>
+  <path d="M274 46l8 14h-16l8-14zm-2 22h20l-4 28h-12l-4-28z" fill="#f8fafc"/>
+  <rect x="328" y="48" width="52" height="10" rx="5" fill="#f8fafc"/>
+  <rect x="328" y="66" width="40" height="8" rx="4" fill="#94a3b8"/>
+  <rect x="328" y="84" width="48" height="8" rx="4" fill="#64748b"/>
+</svg>

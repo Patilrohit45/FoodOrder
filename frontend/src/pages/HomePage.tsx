@@ -1,5 +1,5 @@
-import landingImage from '../assets/landing.png';
-import appDownloadImage from '../assets/appDownload.png';
+import landingImage from '../assets/landing.svg';
+import appDownloadImage from '../assets/appDownload.svg';
 
 export default function HomePage() {
   return (
