@@ -1,0 +1,32 @@
+name: Runbranch Web Build
+on:
+  push:
+    paths:
+      - '.github/workflows/runbranch-web.yml'
+      - '.runbranch/build-trigger.txt'
+  workflow_dispatch:
+concurrency:
+  group: runbranch-web-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - id: cache-nm
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-nm-${{ hashFiles('**/package-lock.json', '**/package.json') }}
+      - if: steps.cache-nm.outputs.cache-hit != 'true'
+        run: npm install --prefer-offline --no-audit --no-fund
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runbranch-web-dist
+          path: dist
+          retention-days: 7
+          if-no-files-found: ignore
