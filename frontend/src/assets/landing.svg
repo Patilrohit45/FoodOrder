@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 520" role="img" aria-label="Order takeaway from nearby restaurants">
+  <rect width="720" height="520" rx="32" fill="#fff7ed"/>
+  <circle cx="120" cy="90" r="70" fill="#fdba74" fill-opacity="0.45"/>
+  <circle cx="620" cy="430" r="90" fill="#fb923c" fill-opacity="0.2"/>
+  <rect x="70" y="90" width="280" height="340" rx="28" fill="#fff"/>
+  <rect x="94" y="118" width="232" height="150" rx="20" fill="#fed7aa"/>
+  <circle cx="210" cy="193" r="48" fill="#f97316"/>
+  <circle cx="196" cy="184" r="10" fill="#fef3c7"/>
+  <circle cx="226" cy="176" r="12" fill="#fef3c7"/>
+  <rect x="94" y="286" width="180" height="16" rx="8" fill="#fdba74"/>
+  <rect x="94" y="316" width="140" height="12" rx="6" fill="#fed7aa"/>
+  <rect x="94" y="356" width="232" height="42" rx="21" fill="#f97316"/>
+
+  <rect x="390" y="150" width="250" height="220" rx="28" fill="#fff"/>
+  <rect x="418" y="178" width="194" height="90" rx="18" fill="#ffedd5"/>
+  <circle cx="468" cy="223" r="24" fill="#fb923c"/>
+  <rect x="506" y="210" width="86" height="12" rx="6" fill="#fdba74"/>
+  <rect x="506" y="232" width="62" height="10" rx="5" fill="#fed7aa"/>
+  <rect x="418" y="286" width="194" height="52" rx="16" fill="#fff7ed"/>
+  <rect x="438" y="304" width="110" height="16" rx="8" fill="#f97316" fill-opacity="0.7"/>
+</svg>
